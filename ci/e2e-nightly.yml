@@ -1,0 +1,143 @@
+name: EzyLive - E2E Nightly Regression (Playwright)
+run-name: EzyLive - E2E nightly regression (${{ github.event_name }})
+
+# Full regression, every night: the local-stack-dependent suite (setup/auth/broadcast/landing,
+# sharded across the local-stack job) plus the suites that need no Docker/local stack at all
+# (api, landing-live, and its cross-browser variants — all drive production's public, read-only
+# surfaces). PRs only run the non-sharded default suite via e2e-tests.yml; this is the slower,
+# wider net that runs on a schedule instead of blocking every PR.
+#
+# - schedule: 03:00 UTC daily.
+# - manual run: Actions → this workflow → Run workflow.
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-nightly
+  cancel-in-progress: false
+
+jobs:
+  local-stack-regression:
+    name: Local-stack suite (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter ezylive-e2e exec playwright install --with-deps chromium
+
+      - name: Start the local stack
+        run: .claude/skills/verify/scripts/up.sh
+
+      - name: Doctor
+        run: .claude/skills/verify/scripts/doctor.sh
+
+      - name: Run Playwright (setup, auth, broadcast, dashboard, landing)
+        working-directory: packages/e2e
+        run: npx playwright test --project=setup --project=auth --project=broadcast --project=dashboard --project=landing --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=blob
+
+      - name: Stop the local stack
+        if: always()
+        run: .claude/skills/verify/scripts/down.sh
+
+      - name: Upload blob report (shard ${{ matrix.shard }})
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: blob-report-local-${{ matrix.shard }}
+          path: packages/e2e/blob-report/
+          retention-days: 7
+
+  no-stack-regression:
+    name: No-stack suite (api, landing-live, cross-browser)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile --filter ezylive-e2e...
+
+      - run: pnpm --filter ezylive-e2e exec playwright install --with-deps chromium firefox webkit
+
+      - name: Run Playwright (api, landing-live + cross-browser)
+        working-directory: packages/e2e
+        run: npx playwright test --project=api --project=landing-live --project=landing-live-firefox --project=landing-live-webkit --project=landing-live-mobile --reporter=blob
+
+      - name: Upload blob report (no-stack)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: blob-report-no-stack
+          path: packages/e2e/blob-report/
+          retention-days: 7
+
+  merge-reports:
+    name: Merge reports
+    if: ${{ !cancelled() }}
+    needs: [local-stack-regression, no-stack-regression]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile --filter ezylive-e2e...
+
+      - name: Download all blob reports
+        uses: actions/download-artifact@v4
+        with:
+          path: packages/e2e/all-blob-reports
+          pattern: blob-report-*
+          merge-multiple: true
+
+      # Deliberately no --reporter override: merge-reports only honors a reporter's own options
+      # (e.g. junit's outputFile) when it reads them from the config's own `reporter` array via
+      # -c — passing --reporter=html,junit on the CLI instead prints junit to stdout and drops it.
+      - name: Merge into one HTML + JUnit report
+        working-directory: packages/e2e
+        run: npx playwright merge-reports -c playwright.config.ts ./all-blob-reports
+
+      - name: Upload merged HTML report
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-regression-report
+          path: packages/e2e/playwright-report/
+          retention-days: 30
+
+      - name: Upload merged JUnit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-regression-junit
+          path: packages/e2e/reports/junit.xml
+          retention-days: 30

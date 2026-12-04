@@ -1,0 +1,14 @@
+{
+  "id": "DASH-100",
+  "title": "Short, specific summary of the defect",
+  "keywords": ["two", "or three", "distinctive words"],
+  "severity": "Medium",
+  "module": "dashboard/settings",
+  "url": "https://app.ezylive.ai/settings",
+  "stepsToReproduce": ["Sign in", "Open Settings", "..."],
+  "expected": "What should happen",
+  "actual": "What happens instead",
+  "devLogs": "Console error / failing request, or N/A",
+  "evidence": ["reports/evidence/DASH-100.png", "reports/evidence/DASH-100.log"],
+  "labels": []
+}
